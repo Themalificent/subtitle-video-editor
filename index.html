@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Subtitle burner</title>
-<meta name="app-version" content="3.8">
+<meta name="app-version" content="3.9">
 <!-- ===== Your wording for the Gemini request (the "Copy Gemini request" button). Change the text between the quotes; every copy of this file you share uses it. ===== -->
 <script>var GEMINI_WORDING = "Transcribe, translate, and explain if there's something confusing.";</script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -692,7 +692,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 </div>
 <video id="src" playsinline preload="auto"></video>
 
-<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.8</p>
+<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.9</p>
 <div class="jump" id="jumpBar" role="region" aria-label="Jump between kept lines" hidden>
   <div class="jump-in">
     <button class="btn" id="jumpPrev" type="button" data-help="Goes straight to the kept line before this one, ready to edit.">&#9650; Previous</button>
@@ -3666,6 +3666,87 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     return { whole: false, frames: frames, totalTicks: outStart, total: outStart / ts, list: list };
   }
 
+  /* ---------- Graphics-chip drawing for the burn (3.9) ----------
+     The 2D canvas way (drawUpright + drawSubsAt on the canvas, then a VideoFrame of it) stays
+     the standard. This draws the same frame with WebGL: the decoded frame goes into a texture
+     (crop and turn done by the texture coordinates), the subtitles and credit are drawn with
+     the same 2D code onto a see-through canvas only when they change, and both are combined in
+     one pass. Used only where it works and isn't slower: no WebGL 2, a failed set-up, a first
+     frame that doesn't match the 2D one, or a lost graphics context all go back to the 2D way
+     for the rest of the burn. */
+  var glTest = { force: null, loseAt: -1, last: null };   // test hooks (?test only)
+  function makeGlDraw(w, h, plan, withSubs){
+    if (glTest.force === 'off') return null;
+    var c = document.createElement('canvas'); c.width = w; c.height = h;
+    var gl = null;
+    try { gl = c.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' }); } catch (e) {}
+    if (!gl) return null;
+    var lost = false;
+    c.addEventListener('webglcontextlost', function(e){ lost = true; e.preventDefault(); });
+    function sh(type, src){ var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('shader'); return s; }
+    try {
+      var vs = sh(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; out vec2 u; void main(){ u = vec2((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5); gl_Position = vec4(p, 0.0, 1.0); }');
+      // u: place on the output (0,0 top left). Crop, then turn back to the stored frame's coordinates.
+      var fs = sh(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float; in vec2 u; uniform sampler2D v; uniform sampler2D o; uniform vec4 cr; uniform int rot; out vec4 col;\n' +
+        'void main(){ vec2 q = cr.xy + cr.zw * u; vec2 f = q;\n' +
+        ' if (rot == 90) f = vec2(q.y, 1.0 - q.x); else if (rot == 180) f = vec2(1.0 - q.x, 1.0 - q.y); else if (rot == 270) f = vec2(1.0 - q.y, q.x);\n' +
+        ' vec4 a = texture(v, f); vec4 b = texture(o, u); col = vec4(b.rgb + a.rgb * (1.0 - b.a), 1.0); }');
+      var pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error('link');
+      gl.useProgram(pr);
+      var bf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      var loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      var tex = function(unit, filter){ var t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+      tex(0, gl.LINEAR); tex(1, gl.NEAREST);   // the subtitle layer is exactly the output size: no resampling
+      gl.uniform1i(gl.getUniformLocation(pr, 'v'), 0); gl.uniform1i(gl.getUniformLocation(pr, 'o'), 1);
+      var cr = plan.crop || FULL;
+      gl.uniform4f(gl.getUniformLocation(pr, 'cr'), cr.x, cr.y, cr.w, cr.h);
+      gl.uniform1i(gl.getUniformLocation(pr, 'rot'), plan.rot || 0);
+      gl.viewport(0, 0, w, h);
+    } catch (e) { try { gl.getExtension('WEBGL_lose_context').loseContext(); } catch (x) {} return null; }
+    var ov = document.createElement('canvas'); ov.width = w; ov.height = h;
+    var octx = ov.getContext('2d'), lastKey = null;
+    function layerKey(t){
+      var k = [];
+      if (withSubs) for (var i = 0; i < cues.length; i++) if (t >= cues[i].start && t < cues[i].end && (!onlyTicked || cues[i].use)) k.push(i);
+      return k.join(',');
+    }
+    return {
+      canvas: c,
+      ok: function(){ return !lost && !gl.isContextLost(); },
+      // Draws one frame; false when the graphics chip can't (the caller then draws it the 2D way).
+      draw: function(frame, t){
+        if (lost || gl.isContextLost()) return false;
+        var key = layerKey(t);
+        if (key !== lastKey){
+          octx.clearRect(0, 0, w, h);
+          var keep = ctx; ctx = octx;
+          try { if (withSubs) drawSubsAt(t); if (withSubs || credit.nosubs) drawCredit(); } finally { ctx = keep; }
+          gl.activeTexture(gl.TEXTURE1); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ov);
+          lastKey = key;
+        }
+        gl.activeTexture(gl.TEXTURE0); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        return !lost && !gl.isContextLost();
+      },
+      lose: function(){ try { gl.getExtension('WEBGL_lose_context').loseContext(); } catch (e) {} },
+      done: function(){ try { gl.getExtension('WEBGL_lose_context').loseContext(); } catch (e) {} }
+    };
+  }
+  // Small-picture difference between two canvases (0-255), to check the first graphics-chip frame.
+  function frameDiff(a, b){
+    var k = document.createElement('canvas'); k.width = 48; k.height = 48;
+    var x = k.getContext('2d', { willReadFrequently: true });
+    x.drawImage(a, 0, 0, 48, 48); var A = x.getImageData(0, 0, 48, 48).data;
+    x.clearRect(0, 0, 48, 48); x.drawImage(b, 0, 0, 48, 48); var B = x.getImageData(0, 0, 48, 48).data, s = 0;
+    for (var i = 0; i < A.length; i += 4) s += Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]);
+    return s / (A.length / 4 * 3);
+  }
+
   /* Makes one video track (picture only) for plan.segs. kind: 'subs' or 'nosubs'.
      Returns { kind, count, track, note }; the sound is added by finishMp4(). */
   async function burnFrames(plan, variant, kind, store, label){
@@ -3691,6 +3772,32 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     if (side){
       encCanvas = document.createElement('canvas'); encCanvas.width = cfg.width; encCanvas.height = cfg.height;
       ectx = encCanvas.getContext('2d');
+    }
+
+    // 3.9: the graphics-chip way (see makeGlDraw). Long burns try it against the 2D way:
+    // graphics chip on frames 30-99, 2D on 100-169, each timed over 60 frames after its first
+    // 10 (so the first-frame check and the frames still queued from before don't count);
+    // the faster one is kept; short ones follow what
+    // the last long burn found on this phone. Turned-sideways output always uses the 2D way.
+    var glw = side ? null : makeGlDraw(W, H, plan, withSubs), glUse = 'off', glN = 0, glT = [], glNote = '', glChecked = false, glFrames = 0, glCopyT = 0;
+    if (glw){
+      var glPref = null; try { glPref = localStorage.getItem('glBurn'); } catch (e) {}
+      glUse = glTest.force === 'on' ? 'on' : glTest.force === 'trial' || N >= 300 ? 'trial' : glPref === 'faster' ? 'on' : 'off';
+    } else glNote = side ? 'sideways output' : 'no graphics chip drawing here';
+    function glState(){ glTest.last = { use: glUse, note: glNote, glFrames: glFrames, frames: glN }; }
+    glState();
+    function glPick(){   // true: draw this frame with the graphics chip
+      if (!glw || glUse === 'off') return false;
+      if (glUse !== 'trial') return true;
+      if (glN === 40 || glN === 100 || glN === 110) glT.push(performance.now());
+      if (glN < 170) return glN >= 30 && glN < 100;
+      glT.push(performance.now());
+      var tg = glT[1] - glT[0], t2 = glT[3] - glT[2];
+      glUse = tg <= t2 ? 'on' : 'off';
+      glNote = '60 frames: graphics chip ' + Math.round(tg) + ' ms, 2D ' + Math.round(t2) + ' ms';
+      try { localStorage.setItem('glBurn', glUse === 'on' ? 'faster' : 'slower'); } catch (e) {}
+      if (glUse === 'off'){ glw.done(); glw = null; }
+      return glUse === 'on';
     }
 
     function progress(){
@@ -3746,11 +3853,30 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
               var p = Math.round(frame.timestamp * ts / 1e6), sg = segs[curSeg];
               if (p < sg.firstP || p > sg.lastP) return;                 // outside the part being made
               if (curSeg === resumeSeg && p < resumeSrc) return;           // already made before a restart
-              drawUpright(frame, plan.rot, plan.crop);
-              if (withSubs) drawSubsAt(plan.vStart + p / ts);
-              if (withSubs || credit.nosubs) drawCredit();
+              var tSub = plan.vStart + p / ts, src = encCanvas, drawn2d = false;
+              var draw2d = function(){ drawUpright(frame, plan.rot, plan.crop); if (withSubs) drawSubsAt(tSub); if (withSubs || credit.nosubs) drawCredit(); drawn2d = true; };
+              var useGl = glPick();
+              if (useGl && glTest.loseAt === glN) glw.lose();
+              glN++;
+              if (useGl){
+                var okGl = false;
+                try { okGl = glw.draw(frame, tSub); } catch (e) { okGl = false; }
+                if (!okGl){ glUse = 'off'; glNote = 'graphics chip lost at frame ' + (glN - 1) + ', 2D from there'; useGl = false; }
+                else if (!glChecked){   // the first graphics-chip frame must match the 2D one
+                  glChecked = true; draw2d();
+                  var df = frameDiff(glw.canvas, canvas);
+                  if (!(df < 6)){ glUse = 'off'; glNote = 'first frame differs from 2D by ' + df.toFixed(1) + ', 2D used'; useGl = false; }
+                }
+                if (useGl){
+                  src = glw.canvas; glFrames++;
+                  var nowT = performance.now();
+                  if (nowT - glCopyT > 150){ glCopyT = nowT; ctx.drawImage(glw.canvas, 0, 0, W, H); }   // keep the preview moving
+                }
+              }
+              if (!useGl && !drawn2d) draw2d();
+              glState();
               mirrorSoon();
-              if (side){
+              if (side && src === encCanvas){
                 ectx.save();
                 if (plan.rot === 90){ ectx.translate(0, cfg.height); ectx.rotate(-Math.PI / 2); }
                 else { ectx.translate(cfg.width, 0); ectx.rotate(Math.PI / 2); }
@@ -3759,7 +3885,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
               }
               var op = p - sg.firstP + sg.outStart, d = plan.durOf.get(p) || plan.lastDur;
               made.set(op, { src: p, seg: curSeg, dur: d });
-              var vf = new VideoFrame(encCanvas, { timestamp: Math.round(op * 1e6 / ts), duration: Math.round(d * 1e6 / ts) });
+              var vf = new VideoFrame(src, { timestamp: Math.round(op * 1e6 / ts), duration: Math.round(d * 1e6 / ts) });
               var key = forceKey || op - lastKeyPts >= 2 * ts;  // a keyframe every 2 s keeps the file seekable
               if (key){ forceKey = false; lastKeyPts = op; }
               step = 'Making the new video';
@@ -3773,9 +3899,6 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
         try { enc.addEventListener('dequeue', poke); dec.addEventListener('dequeue', poke); } catch (e) {}
         try { enc.configure(cfg); } catch (e) { fail(stepError('Setting up the new video', e)); return; }
         try { dec.configure(variant.dec); } catch (e) { fail(stepError('Setting up reading your video', e)); return; }
-        // 3.8: wake the feeding loop the moment the decoder or the encoder takes a frame,
-        // instead of on the next finished frame or a 30 ms timer (browsers without these events keep the timer)
-        try { dec.ondequeue = poke; enc.ondequeue = poke; } catch (e) {}
 
         (async function feed(){
           for (var sgi = startSeg; sgi < segs.length; sgi++){
@@ -5403,7 +5526,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   if (window.__sb) Object.assign(window.__sb, { envNoteFor: envNoteFor, pageEnv: pageEnv, showEnvNote: showEnvNote, canShare: function(){ return canShareFiles; } });
   if (window.__sb) Object.assign(window.__sb, { orderedParts: orderedParts, moveClip: moveClip, partsFromTicks: partsFromTicks, momentsOf: momentsOf, tweetTextOf: tweetTextOf,
     findSpeech: findSpeech, findSpeechDb: findSpeechDb, decodeAudio16k: decodeAudio16k, speechDbLong: speechDbLong,
-    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts, sharpSize: sharpSize, MP4: MP4, jumpStep: jumpStep, jumpTo: jumpTo, currentLine: currentLine, updateJump: updateJump });
+    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts, sharpSize: sharpSize, MP4: MP4, glTest: glTest, jumpStep: jumpStep, jumpTo: jumpTo, currentLine: currentLine, updateJump: updateJump });
 })();
 </script>
 </body>
