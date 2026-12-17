@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Subtitle burner</title>
+<meta name="app-version" content="3.7">
 <!-- ===== Your wording for the Gemini request (the "Copy Gemini request" button). Change the text between the quotes; every copy of this file you share uses it. ===== -->
 <script>var GEMINI_WORDING = "Transcribe, translate, and explain if there's something confusing.";</script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -121,6 +122,16 @@ canvas{display:block;max-width:100%;max-height:52vh;width:auto;height:auto;borde
 
 /* Small preview that slides in at the top once the big one is scrolled away */
 .mini{position:fixed;top:0;left:0;right:0;z-index:20;background:var(--stage);color:#DDE4F2;padding-top:env(safe-area-inset-top,0px);box-shadow:0 6px 18px rgba(0,0,0,.35);transform:translateY(-105%);visibility:hidden;transition:transform .22s ease,visibility 0s linear .22s}
+/* Jump between kept lines (3.7) */
+.jump{position:fixed;left:0;right:0;bottom:0;z-index:19;background:var(--surface);border-top:2px solid var(--accent);box-shadow:0 -6px 18px rgba(0,0,0,.18);padding:8px max(12px, env(safe-area-inset-right,0px)) calc(8px + env(safe-area-inset-bottom,0px)) max(12px, env(safe-area-inset-left,0px))}
+.jump[hidden]{display:none}
+.jump-in{max-width:600px;margin:0 auto;display:flex;align-items:center;gap:10px}
+.jump-in .btn{flex:1 1 0;min-height:52px;width:auto;padding:8px 10px;font-weight:700}
+.jump-in .btn:disabled{opacity:.4}
+.jump-pos{flex:none;min-width:84px;text-align:center;font-variant-numeric:tabular-nums;font-weight:700;color:var(--ink);line-height:1.2}
+.jump-pos small{display:block;font-weight:400;color:var(--muted);font-size:14px}
+.cue-row.jumped{box-shadow:0 0 0 3px var(--accent)}
+body.jump-on{padding-bottom:84px}
 .mini.show{transform:none;visibility:visible;transition:transform .22s ease,visibility 0s}
 .mini-in{max-width:600px;margin:0 auto;padding:8px max(16px, env(safe-area-inset-right,0px)) 2px max(16px, env(safe-area-inset-left,0px));display:flex;gap:14px;align-items:center}
 .mini-shot{flex:none;padding:0;border:0;background:none;cursor:pointer;line-height:0;border-radius:6px}
@@ -681,6 +692,14 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 </div>
 <video id="src" playsinline preload="auto"></video>
 
+<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.7</p>
+<div class="jump" id="jumpBar" role="region" aria-label="Jump between kept lines" hidden>
+  <div class="jump-in">
+    <button class="btn" id="jumpPrev" type="button" data-help="Goes straight to the kept line before this one, ready to edit.">&#9650; Previous</button>
+    <span class="jump-pos" id="jumpPos" aria-live="polite"></span>
+    <button class="btn" id="jumpNext" type="button" data-help="Goes straight to the next kept line, ready to edit.">Next &#9660;</button>
+  </div>
+</div>
 <script>
 (function(){
   'use strict';
@@ -2673,6 +2692,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
       fitBox(tx);
     });
     updateFontGaps();
+    jumpSoon();
   }
   /* ---------- Writing line edits back into the pasted text ----------
      Each line remembers where its words came from: an entry of the SRT in the Paste SRT box
@@ -3327,6 +3347,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   function setBusy(on){
     if (on) stopEditing();
     burning = on;
+    setTimeout(function(){ try { updateJump(); } catch (e) {} }, 0);
     ['videoInput', 'videoInput2', 'srtInput', 'pasteUse', 'pasteToggle', 'playBtn', 'miniPlay', 'scrub', 'miniScrub', 'autoToggle', 'autoText', 'autoWhisper', 'autoRun', 'shiftEarlier', 'shiftLater', 'copySrt', 'whisperFiles', 'playCut', 'untickAll', 'copyTweet', 'tweetText', 'tweetRefresh', 'cropBtn', 'autoPaste', 'srtPaste', 'toLang', 'toLangName', 'copyRequest', 'editLines', 'writeBack', 'saveEach'].forEach(function(id){ $(id).disabled = on; });
     $('videoBtn').classList.toggle('disabled', on);
     $('videoBtn2').classList.toggle('disabled', on);
@@ -3471,6 +3492,16 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     }
     return null;
   }
+  /* Sharp subtitles (3.7): the subtitles are drawn on the output frame, so a small crop (or a
+     small video) used to get small subtitles that the phone then blew up to fill the screen,
+     soft and blocky. The output is now at least SHARP_SHORT pixels on its short side (a phone
+     screen's width), at most 1920 on its long side; the picture is scaled up, the subtitles
+     are drawn at that size. Bigger outputs are left as they were. */
+  var SHARP_SHORT = 1080;
+  function sharpSize(w, h){
+    var s = Math.max(1, Math.min(SHARP_SHORT / Math.min(w, h), 1920 / Math.max(w, h)));
+    return [even(w * s), even(h * s)];
+  }
   function capSize(w, h, longSide){
     if (Math.max(w, h) <= longSide) return [w, h];
     var s = longSide / Math.max(w, h); return [even(w * s), even(h * s)];
@@ -3540,9 +3571,11 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     var dw = (rot % 180) ? info.height : info.width, dh = (rot % 180) ? info.width : info.height;
     var softDec = Object.assign({}, decCfg, { hardwareAcceleration: 'prefer-software' }), ssup = null;
     try { ssup = await VideoDecoder.isConfigSupported(softDec); } catch (e) {}
-    // the output is the cropped part at its own pixel size
+    // the output is the cropped part at its own pixel size, made bigger when that is smaller
+    // than a phone screen, so the subtitles are drawn sharp at the size they're watched at
     var cropNow = { x: crop.x, y: crop.y, w: crop.w, h: crop.h };
-    var variants = await pickVariants(even(dw * cropNow.w), even(dh * cropNow.h), fps, rot, decCfg, ssup && ssup.supported ? softDec : null);
+    var outSize = sharpSize(dw * cropNow.w, dh * cropNow.h);
+    var variants = await pickVariants(outSize[0], outSize[1], fps, rot, decCfg, ssup && ssup.supported ? softDec : null);
     if (!variants.length) throw new Error('this browser can’t make H.264 video at this size');
 
     return { src: src, vt: vt, at: at, info: info, variants: variants, samples: samples, durOf: durOf,
@@ -3554,6 +3587,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   function drawUpright(frame, rot, cr){
     var c = cr || FULL, w = W / c.w, h = H / c.h, x = -c.x * w, y = -c.y * h;
     ctx.save();
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';   // the picture may be scaled up (sharpSize)
     if (rot === 90){ ctx.translate(x + w, y); ctx.rotate(Math.PI / 2); ctx.drawImage(frame, 0, 0, h, w); }
     else if (rot === 180){ ctx.translate(x + w, y + h); ctx.rotate(Math.PI); ctx.drawImage(frame, 0, 0, w, h); }
     else if (rot === 270){ ctx.translate(x, y + h); ctx.rotate(-Math.PI / 2); ctx.drawImage(frame, 0, 0, h, w); }
@@ -4596,6 +4630,109 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     updateParts(); redraw();
   });
 
+  /* ---------- Jump between kept lines (3.7) ----------
+     While the line list is on screen and some lines are ticked Keep, a bar at the bottom of
+     the screen has Previous and Next: they go straight to the kept line before or after the
+     current one (the last one jumped to or typed in, or else the line in the middle of the
+     screen), bring it to the middle of the screen and put the cursor in its words. A line
+     that isn't open for editing gets its Edit tick for as long as it's the current line.
+     At the first or last kept line the button greys out and the bar says so (no wrapping,
+     so the list never leaps from the bottom back to the top unnoticed). */
+  var jumpAt = -1, jumpAutoEdit = -1, listOnScreen = false, jumpMsg = '';
+  function keptIdx(){ var out = []; cues.forEach(function(c, i){ if (c.use) out.push(i); }); return out; }
+  function rowOf(i){ var t = $('cueList').querySelector('textarea.cue-text[data-i="' + i + '"]'); return t ? t.closest('.cue-row') : null; }
+  function jumpRoom(){   // the part of the screen not under the small preview or the jump bar
+    var vv = window.visualViewport, top = vv ? vv.offsetTop : 0, bottom = vv ? vv.offsetTop + vv.height : innerHeight;
+    if ($('mini').classList.contains('show')) top = Math.max(top, $('mini').getBoundingClientRect().bottom);
+    if (!$('jumpBar').hidden) bottom = Math.min(bottom, $('jumpBar').getBoundingClientRect().top);
+    return { top: top, bottom: bottom };
+  }
+  function currentLine(){
+    var ae = document.activeElement;
+    if (ae && ae.classList && ae.classList.contains('cue-text') && ae.dataset.i !== undefined) return Number(ae.dataset.i);
+    var room = jumpRoom(), r;
+    if (jumpAt >= 0 && (r = rowOf(jumpAt))){ var b = r.getBoundingClientRect(); if (b.bottom > room.top && b.top < room.bottom) return jumpAt; }
+    var mid = (room.top + room.bottom) / 2, best = -1, bestD = Infinity;
+    Array.prototype.forEach.call($('cueList').querySelectorAll('textarea.cue-text'), function(t){
+      var b = t.closest('.cue-row').getBoundingClientRect(), d = b.bottom < mid ? mid - b.bottom : b.top > mid ? b.top - mid : 0;
+      if (d < bestD){ bestD = d; best = Number(t.dataset.i); }
+    });
+    return best;
+  }
+  function jumpTo(i){
+    if (burning || !cues[i]) return;
+    var all = $('editLines').checked;
+    var redo = false;
+    if (jumpAutoEdit >= 0 && jumpAutoEdit !== i && cues[jumpAutoEdit]){ delete cues[jumpAutoEdit].edit; jumpAutoEdit = -1; redo = true; }
+    if (!all && !cues[i].edit){ cues[i].edit = true; jumpAutoEdit = i; redo = true; }
+    if (redo) renderCueList();
+    jumpAt = i;
+    var row = rowOf(i); if (!row) return;
+    Array.prototype.forEach.call($('cueList').querySelectorAll('.cue-row.jumped'), function(r){ r.classList.remove('jumped'); });
+    row.classList.add('jumped');
+    var tx = row.querySelector('textarea.cue-text');
+    try { tx.focus({ preventScroll: true }); } catch (e) { tx.focus(); }
+    try { var n = tx.value.length; tx.setSelectionRange(n, n); } catch (e) {}
+    var place = function(){
+      var room = jumpRoom(), b = row.getBoundingClientRect();
+      var want = room.top + Math.max(8, (room.bottom - room.top - b.height) / 2);
+      window.scrollBy(0, b.top - want);
+    };
+    place(); requestAnimationFrame(place);
+    if (window.visualViewport) setTimeout(place, 350);   // after the keyboard has come up
+    updateJump();
+  }
+  function jumpStep(dir){
+    var kept = keptIdx(); if (!kept.length) return;
+    var cur = currentLine(), target = -1;
+    if (dir > 0){ for (var k = 0; k < kept.length; k++) if (kept[k] > cur){ target = kept[k]; break; } }
+    else { for (var j = kept.length - 1; j >= 0; j--) if (kept[j] < cur){ target = kept[j]; break; } }
+    if (target < 0){ jumpMsg = dir > 0 ? 'last' : 'first'; updateJump(); return; }
+    jumpMsg = ''; jumpTo(target);
+  }
+  function updateJump(){
+    var bar = $('jumpBar'), kept = keptIdx(), show = listOnScreen && kept.length > 0 && !burning && !$('cueList').hidden;
+    if (bar.hidden === show){ bar.hidden = !show; document.body.classList.toggle('jump-on', show); }
+    if (!show) return;
+    var cur = currentLine(), pos = kept.indexOf(cur), before = 0, after = 0;
+    kept.forEach(function(i){ if (i < cur) before++; else if (i > cur) after++; });
+    $('jumpPrev').disabled = before === 0; $('jumpNext').disabled = after === 0;
+    var top = pos >= 0 ? (pos + 1) + ' of ' + kept.length : kept.length + ' kept';
+    var sub = pos < 0 ? 'this line isn’t kept' : before === 0 && after === 0 ? 'the only kept line' : before === 0 ? 'first kept line' : after === 0 ? 'last kept line' : 'kept lines';
+    if (jumpMsg === 'last' && after === 0) sub = 'no more after this';
+    if (jumpMsg === 'first' && before === 0) sub = 'none before this';
+    $('jumpPos').innerHTML = '';
+    $('jumpPos').appendChild(document.createTextNode(top));
+    var sm = document.createElement('small'); sm.textContent = sub; $('jumpPos').appendChild(sm);
+    keepBarUp();
+  }
+  function keepBarUp(){   // sit just above the phone's keyboard when it is open
+    var vv = window.visualViewport; if (!vv) return;
+    var gap = Math.max(0, innerHeight - (vv.offsetTop + vv.height));
+    $('jumpBar').style.bottom = gap > 1 ? gap + 'px' : '';
+  }
+  ['jumpPrev', 'jumpNext'].forEach(function(id, k){
+    var b = $(id);
+    // keep the cursor (and the keyboard) in the line being edited while tapping
+    b.addEventListener('mousedown', function(e){ e.preventDefault(); });
+    b.addEventListener('click', function(){ jumpStep(k ? 1 : -1); });
+  });
+  if ('IntersectionObserver' in window){
+    new IntersectionObserver(function(es){ listOnScreen = es[es.length - 1].isIntersecting; updateJump(); }, { rootMargin: '-35% 0px -35% 0px' }).observe($('cueList'));
+  }
+  var jumpTick = null;
+  function jumpSoon(){ if (jumpTick) return; jumpTick = setTimeout(function(){ jumpTick = null; updateJump(); }, 120); }
+  window.addEventListener('scroll', jumpSoon, { passive: true });
+  if (window.visualViewport){ visualViewport.addEventListener('resize', keepBarUp); visualViewport.addEventListener('scroll', keepBarUp); }
+  $('cueList').addEventListener('focusin', function(e){
+    var t = e.target; if (t.classList && t.classList.contains('cue-text') && t.dataset.i !== undefined){ jumpAt = Number(t.dataset.i); jumpMsg = ''; updateJump(); }
+  });
+  $('cueList').addEventListener('change', function(e){
+    // a line's Edit tick set by hand stays, even if a jump had set it first
+    if (e.target.dataset && e.target.dataset.edit !== undefined && Number(e.target.dataset.edit) === jumpAutoEdit) jumpAutoEdit = -1;
+    setTimeout(updateJump, 0);
+  });
+
   // Play the cut: plays only the parts, one after another, with only the ticked lines' subtitles.
   function stopCutPlay(){
     if (!cutPlay) return;
@@ -4648,16 +4785,29 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     $('tweetCount').textContent = n + ' / 280';
     $('tweetCount').className = 'tweet-count' + (n > 280 ? ' over' : '');
   }
-  // Gemini blocks become paragraphs (lines joined with spaces, a blank line between blocks);
-  // other subtitles stay one per line
+  // Groups become paragraphs: each group is one line of text (its lines joined with single
+  // spaces), with a blank line only between groups. A group is a Gemini block, and a line that
+  // starts with a speaker mark (an emoji such as 🐰) starts a new group, and so does a line after
+  // an unticked one (a different part of the video). Subtitles with neither blocks nor marks
+  // stay one per line, as before.
+  var SPEAKER_RE = /^\s*(?:\p{Extended_Pictographic}|\p{Regional_Indicator})/u;
   function tweetTextOf(list){
-    var groups = [], last = null, anyBlock = false;
+    var words = [], anyBlock = false, anySpeaker = false;
     list.forEach(function(c){
       var w = cleanTweet(c.text); if (!w) return;
-      if (c.block !== undefined){ anyBlock = true; if (last && last.block === c.block){ last.parts.push(w); return; } }
-      last = { block: c.block, parts: [w] }; groups.push(last);
+      if (c.block !== undefined && c.block !== null) anyBlock = true;
+      if (SPEAKER_RE.test(w)) anySpeaker = true;
+      words.push({ w: w, block: c.block === null ? undefined : c.block, i: cues.indexOf(c) });
     });
-    return groups.map(function(g){ return g.parts.join(g.block !== undefined ? ' ' : '\n'); }).join(anyBlock ? '\n\n' : '\n');
+    if (!anyBlock && !anySpeaker) return words.map(function(x){ return x.w; }).join('\n');
+    var groups = [], last = null, prev = -1;
+    words.forEach(function(x){
+      var w = x.w.replace(/\s+/g, ' '), gap = x.i >= 0 && prev >= 0 && x.i !== prev + 1 && cues.slice(prev + 1, x.i).some(function(c){ return cleanTweet(c.text); });
+      prev = x.i;
+      if (!last || gap || last.block !== x.block || SPEAKER_RE.test(w) || (x.block === undefined && !anySpeaker)){ last = { block: x.block, parts: [] }; groups.push(last); }
+      last.parts.push(w);
+    });
+    return groups.map(function(g){ return g.parts.join(' '); }).join('\n\n');
   }
   function updateTweet(force){
     if (tweetEdited && !force){ countTweet(); return; }
@@ -5249,7 +5399,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   if (window.__sb) Object.assign(window.__sb, { envNoteFor: envNoteFor, pageEnv: pageEnv, showEnvNote: showEnvNote, canShare: function(){ return canShareFiles; } });
   if (window.__sb) Object.assign(window.__sb, { orderedParts: orderedParts, moveClip: moveClip, partsFromTicks: partsFromTicks, momentsOf: momentsOf, tweetTextOf: tweetTextOf,
     findSpeech: findSpeech, findSpeechDb: findSpeechDb, decodeAudio16k: decodeAudio16k, speechDbLong: speechDbLong,
-    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts });
+    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts, sharpSize: sharpSize, jumpStep: jumpStep, jumpTo: jumpTo, currentLine: currentLine, updateJump: updateJump });
 })();
 </script>
 </body>
