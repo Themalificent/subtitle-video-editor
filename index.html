@@ -4727,7 +4727,11 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   $('cueList').addEventListener('focusin', function(e){
     var t = e.target; if (t.classList && t.classList.contains('cue-text') && t.dataset.i !== undefined){ jumpAt = Number(t.dataset.i); jumpMsg = ''; updateJump(); }
   });
-  $('cueList').addEventListener('change', function(){ setTimeout(updateJump, 0); });
+  $('cueList').addEventListener('change', function(e){
+    // a line's Edit tick set by hand stays, even if a jump had set it first
+    if (e.target.dataset && e.target.dataset.edit !== undefined && Number(e.target.dataset.edit) === jumpAutoEdit) jumpAutoEdit = -1;
+    setTimeout(updateJump, 0);
+  });
 
   // Play the cut: plays only the parts, one after another, with only the ticked lines' subtitles.
   function stopCutPlay(){
