@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Subtitle burner</title>
-<meta name="app-version" content="3.7">
+<meta name="app-version" content="3.8">
 <!-- ===== Your wording for the Gemini request (the "Copy Gemini request" button). Change the text between the quotes; every copy of this file you share uses it. ===== -->
 <script>var GEMINI_WORDING = "Transcribe, translate, and explain if there's something confusing.";</script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -692,7 +692,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 </div>
 <video id="src" playsinline preload="auto"></video>
 
-<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.7</p>
+<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.8</p>
 <div class="jump" id="jumpBar" role="region" aria-label="Jump between kept lines" hidden>
   <div class="jump-in">
     <button class="btn" id="jumpPrev" type="button" data-help="Goes straight to the kept line before this one, ready to edit.">&#9650; Previous</button>
@@ -3672,6 +3672,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     var S = plan.samples, ts = plan.ts, cfg = variant.cfg, side = variant.sideways;
     var segs = plan.segs.list, N = plan.segs.frames, withSubs = kind !== 'nosubs', cutting = !plan.segs.whole;
     var job = frameJob = { cancelled: false, hidden: document.hidden, wake: null, failed: null };
+    var FEED_AHEAD = 8;   // frames waiting at the decoder and at the encoder (3.6/3.7: 4)
     function poke(){ if (job.wake){ var w = job.wake; job.wake = null; w(); } }
     function waitPoke(ms){ return new Promise(function(r){ job.wake = r; setTimeout(poke, ms); }); }
     job.poke = poke;
@@ -3772,6 +3773,9 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
         try { enc.addEventListener('dequeue', poke); dec.addEventListener('dequeue', poke); } catch (e) {}
         try { enc.configure(cfg); } catch (e) { fail(stepError('Setting up the new video', e)); return; }
         try { dec.configure(variant.dec); } catch (e) { fail(stepError('Setting up reading your video', e)); return; }
+        // 3.8: wake the feeding loop the moment the decoder or the encoder takes a frame,
+        // instead of on the next finished frame or a 30 ms timer (browsers without these events keep the timer)
+        try { dec.ondequeue = poke; enc.ondequeue = poke; } catch (e) {}
 
         (async function feed(){
           for (var sgi = startSeg; sgi < segs.length; sgi++){
@@ -3784,7 +3788,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
               var buf = new Uint8Array(await videoFile.slice(start, end).arrayBuffer());
               store.keep(buf, start, end);
               for (var k = i; k < j; k++){
-                while (!finished && !job.cancelled && (job.hidden || dec.decodeQueueSize > 4 || enc.encodeQueueSize > 4)) await waitPoke(job.hidden ? 500 : 30);
+                while (!finished && !job.cancelled && (job.hidden || dec.decodeQueueSize > FEED_AHEAD || enc.encodeQueueSize > FEED_AHEAD)) await waitPoke(job.hidden ? 500 : 30);
                 if (finished) return;
                 if (job.cancelled){ fail(new Error('cancelled')); return; }
                 var s = S[k];
@@ -5399,7 +5403,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   if (window.__sb) Object.assign(window.__sb, { envNoteFor: envNoteFor, pageEnv: pageEnv, showEnvNote: showEnvNote, canShare: function(){ return canShareFiles; } });
   if (window.__sb) Object.assign(window.__sb, { orderedParts: orderedParts, moveClip: moveClip, partsFromTicks: partsFromTicks, momentsOf: momentsOf, tweetTextOf: tweetTextOf,
     findSpeech: findSpeech, findSpeechDb: findSpeechDb, decodeAudio16k: decodeAudio16k, speechDbLong: speechDbLong,
-    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts, sharpSize: sharpSize, jumpStep: jumpStep, jumpTo: jumpTo, currentLine: currentLine, updateJump: updateJump });
+    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts, sharpSize: sharpSize, MP4: MP4, jumpStep: jumpStep, jumpTo: jumpTo, currentLine: currentLine, updateJump: updateJump });
 })();
 </script>
 </body>
