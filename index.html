@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Subtitle burner</title>
-<meta name="app-version" content="3.9">
+<meta name="app-version" content="3.9.1">
 <!-- ===== Your wording for the Gemini request (the "Copy Gemini request" button). Change the text between the quotes; every copy of this file you share uses it. ===== -->
 <script>var GEMINI_WORDING = "Transcribe, translate, and explain if there's something confusing.";</script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -692,7 +692,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 </div>
 <video id="src" playsinline preload="auto"></video>
 
-<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.9</p>
+<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.9.1</p>
 <div class="jump" id="jumpBar" role="region" aria-label="Jump between kept lines" hidden>
   <div class="jump-in">
     <button class="btn" id="jumpPrev" type="button" data-help="Goes straight to the kept line before this one, ready to edit.">&#9650; Previous</button>
@@ -1559,22 +1559,31 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
       origURL = videoURL; videoURL = u;        // the preview switches at its next reload
     });
   }
-  // Reads the whole picked file into memory once, so a later revoked content URI
-  // (Android gallery / Google Photos) can't break previews or burning.
+  // Reads a picked file of up to MEM_MAX into memory once, so a later revoked content URI
+  // (Android gallery / Google Photos) can't break previews or burning. A bigger file (or one
+  // the phone has no memory for: an 841 MB video failed here in 3.9) is opened as it is, and
+  // the private copy (startCopy) takes over every read once it's written.
+  var MEM_MAX = 400 * 1048576;
   async function onVideoPicked(e){
     var f = e.target.files && e.target.files[0];
     if (!f) return;
     var input = e.target;
-    var mem = null;
-    try {
-      var buf = await f.arrayBuffer();
-      mem = new File([buf], f.name, { type: f.type || 'video/mp4', lastModified: f.lastModified });
-    } catch (err) {
-      console.warn('Reading the picked video failed:', err);
-      setStatus($('videoStatus'), 'Couldn’t open this video. Try picking it again, or use From files.', 'warn');
+    var use = null;
+    if (f.size <= MEM_MAX){
+      try {
+        var buf = await f.arrayBuffer();
+        use = new File([buf], f.name, { type: f.type || 'video/mp4', lastModified: f.lastModified });
+      } catch (err) { console.warn('Reading the picked video into memory failed, opening it directly:', err); }
+    }
+    if (!use){
+      try { await f.slice(0, 65536).arrayBuffer(); use = f; }   // readable at all?
+      catch (err) {
+        console.warn('Reading the picked video failed:', err);
+        setStatus($('videoStatus'), 'Couldn’t open this video. Try picking it again, or use From files.', 'warn');
+      }
     }
     input.value = '';
-    if (mem) openVideo(mem, false);
+    if (use) openVideo(use, false);
   }
   $('videoInput').addEventListener('change', onVideoPicked);
   $('videoInput2').addEventListener('change', onVideoPicked);
