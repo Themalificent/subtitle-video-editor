@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Subtitle burner</title>
-<meta name="app-version" content="3.9.1">
+<meta name="app-version" content="3.10">
 <!-- ===== Your wording for the Gemini request (the "Copy Gemini request" button). Change the text between the quotes; every copy of this file you share uses it. ===== -->
 <script>var GEMINI_WORDING = "Transcribe, translate, and explain if there's something confusing.";</script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -325,6 +325,10 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 .slider{display:flex;align-items:center;gap:10px;margin:6px 0 4px;color:var(--muted);font-size:16px}
 .slider input{flex:1;min-width:0;accent-color:var(--accent)}
 .toggles{display:flex;flex-wrap:wrap;gap:4px 22px;margin-top:8px}
+.pic-row{display:grid;grid-template-columns:7.2em 1fr 2.8em;align-items:center;gap:10px;min-height:44px;font-size:17px}
+.pic-row input{width:100%;min-width:0;height:36px;margin:0;accent-color:var(--accent)}
+.pic-row output{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.pic-row input:disabled{opacity:.45}
 .style-ui button:disabled,.style-ui input:disabled{opacity:.45;cursor:not-allowed}
 .errbox{display:grid;gap:10px;margin:0 0 14px;padding:14px;border:2px solid var(--warn);border-radius:14px}
 .errbox .status{margin:0;font-weight:700}
@@ -530,6 +534,17 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
       <button class="linkish" id="lookAdjReset" type="button">Undo all preview adjustments</button>
     </div>
 
+    <div id="picUI" data-help="How the video itself looks. Default sharpens it a little and adds a touch of colour; Original leaves it as it was filmed. Subtitles aren’t changed.">
+      <h3 class="sub-h" id="picLabel">Picture</h3>
+      <div class="seg two" role="group" aria-labelledby="picLabel">
+        <button type="button" data-pic="default">Default</button>
+        <button type="button" data-pic="original">Original</button>
+      </div>
+      <label class="pic-row"><span>Brightness</span><input type="range" id="picBright" min="-100" max="100" step="1"><output id="picBrightOut" for="picBright"></output></label>
+      <label class="pic-row"><span>Sharpness</span><input type="range" id="picSharp" min="0" max="100" step="1"><output id="picSharpOut" for="picSharp"></output></label>
+      <label class="pic-row"><span>Saturation</span><input type="range" id="picSat" min="-100" max="100" step="1"><output id="picSatOut" for="picSat"></output></label>
+    </div>
+
     <div class="credit-row" data-help="Add a credit or source, like cr: @account or © name. It shows the whole time, smaller than the subtitles; drag it on the preview to move or resize it. It’s remembered for next time.">
       <label class="check"><input id="creditOn" type="checkbox"> Credit</label>
       <input id="creditText" class="lang-input" type="text" maxlength="120" autocomplete="off" placeholder="cr: @account" aria-label="Credit text" hidden>
@@ -692,7 +707,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 </div>
 <video id="src" playsinline preload="auto"></video>
 
-<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.9.1</p>
+<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.10</p>
 <div class="jump" id="jumpBar" role="region" aria-label="Jump between kept lines" hidden>
   <div class="jump-in">
     <button class="btn" id="jumpPrev" type="button" data-help="Goes straight to the kept line before this one, ready to edit.">&#9650; Previous</button>
@@ -960,10 +975,129 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   });
   $('creditText').addEventListener('input', function(){ credit.text = this.value.slice(0, 120); saveCredit(); redraw(); });
   $('creditNosubs').addEventListener('change', function(){ credit.nosubs = this.checked; saveCredit(); });
+  /* ---------- Picture: brightness, sharpness, saturation (3.10) ----------
+     Changes the video only, before the subtitles are drawn. Same formula and scale as the
+     Brighten phone app (Look.java): luma-only unsharp mask 1.5 source pixels wide, gamma on
+     luma, colour difference scaled. PIC_GLSL is shared by the preview / 2D way (applyPicture)
+     and the graphics-chip burn (makeGlDraw), so both give the same picture. Without WebGL 2
+     applyPicture works it out on the processor: slower, same look. Remembered on this device. */
+  var PIC_DEFAULT = { bright: 0, sharp: 30, sat: 4 }, PIC_ORIGINAL = { bright: 0, sharp: 0, sat: 0 };
+  function cleanPic(p){
+    var o = {}, src = p && typeof p === 'object' ? p : PIC_DEFAULT;
+    Object.keys(PIC_DEFAULT).forEach(function(k){
+      var v = src[k]; o[k] = typeof v === 'number' && isFinite(v) ? Math.max(k === 'sharp' ? 0 : -100, Math.min(100, Math.round(v))) : PIC_DEFAULT[k];
+    });
+    return o;
+  }
+  var pic = (function(){ var s = null; try { s = JSON.parse(localStorage.getItem('picture') || 'null'); } catch (e) {} return cleanPic(s); })();
+  function picOn(){ return !!(pic.bright || pic.sharp || pic.sat); }
+  function picNums(){   // power for luma, sharpening amount, colour amount
+    var b = pic.bright / 100;
+    return [b >= 0 ? 1 / (1 + 0.6 * b) : 1 - 0.6 * b, pic.sharp / 100, 1 + pic.sat / 100];
+  }
+  // Needs a "vec3 px(vec2 u)" giving the picture's colour at a place on the output. pc: picNums; st: 1.5 source pixels.
+  var PIC_GLSL = 'uniform vec3 pc; uniform vec2 st;\n' +
+    'vec3 look(vec2 u){ const vec3 L = vec3(0.2126, 0.7152, 0.0722); vec3 c = px(u);\n' +
+    ' if (pc == vec3(1.0, 0.0, 1.0)) return c;\n' +
+    ' float y = dot(c, L), y1 = y; vec2 a = vec2(st.x, 0.0), b = vec2(0.0, st.y);\n' +
+    ' if (pc.y > 0.0) { vec3 m = c * 0.25 + (px(u + a) + px(u - a) + px(u + b) + px(u - b)) * 0.125\n' +
+    '  + (px(u + a + b) + px(u - a - b) + px(u + a - b) + px(u - a + b)) * 0.0625; y1 = y + pc.y * dot(c - m, L); }\n' +
+    ' return clamp(pow(clamp(y1, 0.0, 1.0), pc.x) + (c - y) * pc.z, 0.0, 1.0); }\n';
+  function setPicUniforms(gl, pr, sw, sh){
+    var n = picNums();
+    gl.uniform3f(gl.getUniformLocation(pr, 'pc'), n[0], n[1], n[2]);
+    gl.uniform2f(gl.getUniformLocation(pr, 'st'), 1.5 / Math.max(1, sw), 1.5 / Math.max(1, sh));
+  }
+  var picGl = null, picGlTries = 0, picTest = { cpu: false, way: '' };   // picTest: ?test only
+  function makePicGl(){
+    var c = document.createElement('canvas'), gl = null;
+    try {
+      gl = c.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
+      if (!gl) return null;
+      c.addEventListener('webglcontextlost', function(e){ e.preventDefault(); });
+      var pr = gl.createProgram();
+      [[gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; out vec2 u; void main(){ u = vec2((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5); gl_Position = vec4(p, 0.0, 1.0); }'],
+       [gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float; in vec2 u; uniform sampler2D v; out vec4 col;\nvec3 px(vec2 q){ return texture(v, q).rgb; }\n' + PIC_GLSL + 'void main(){ col = vec4(look(u), 1.0); }']
+      ].forEach(function(d){ var s = gl.createShader(d[0]); gl.shaderSource(s, d[1]); gl.compileShader(s); gl.attachShader(pr, s); });
+      gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error('link');
+      gl.useProgram(pr);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      var loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(function(x){ gl.texParameteri(gl.TEXTURE_2D, x[0], x[1]); });
+      return { canvas: c, gl: gl, pr: pr };
+    } catch (e) { return null; }
+  }
+  // Changes the picture that was just drawn on the canvas. sw, sh: how many source pixels it shows.
+  function applyPicture(sw, sh){
+    if (!picOn() || !sw || !sh) return;
+    var cv = ctx.canvas, w = cv.width, h = cv.height;
+    if (!picTest.cpu){
+      if (picGl && picGl.gl.isContextLost()) picGl = null;
+      if (!picGl && picGlTries < 3){ picGlTries++; picGl = makePicGl(); }
+      if (picGl){
+        try {
+          var g = picGl, gl = g.gl;
+          if (g.canvas.width !== w || g.canvas.height !== h){ g.canvas.width = w; g.canvas.height = h; }
+          gl.viewport(0, 0, w, h);
+          setPicUniforms(gl, g.pr, sw, sh);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          if (!gl.isContextLost() && gl.drawingBufferWidth === w && gl.drawingBufferHeight === h && !gl.getError()){
+            ctx.drawImage(g.canvas, 0, 0, w, h); picTest.way = 'graphics chip'; return;
+          }
+        } catch (e) {}
+        picGl = null;
+      }
+    }
+    picTest.way = 'processor';
+    var im = ctx.getImageData(0, 0, w, h), d = im.data, n = w * h, Y = new Float32Array(n), i, j, x, y, k = picNums(), lut = new Float32Array(1025);
+    for (i = 0; i < 1025; i++) lut[i] = 255 * Math.pow(i / 1024, k[0]);
+    for (i = 0, j = 0; i < n; i++, j += 4) Y[i] = 0.2126 * d[j] + 0.7152 * d[j + 1] + 0.0722 * d[j + 2];
+    var ox = Math.max(1, Math.round(1.5 * w / sw)), oy = Math.max(1, Math.round(1.5 * h / sh));
+    for (y = 0, i = 0, j = 0; y < h; y++){
+      var up = (y < oy ? 0 : y - oy) * w, mid = y * w, dn = (y + oy >= h ? h - 1 : y + oy) * w;
+      for (x = 0; x < w; x++, i++, j += 4){
+        var y0 = Y[i], y1 = y0;
+        if (k[1]){
+          var l = x < ox ? 0 : x - ox, r = x + ox >= w ? w - 1 : x + ox;
+          y1 = y0 + k[1] * (y0 * 0.75 - (Y[mid + l] + Y[mid + r] + Y[up + x] + Y[dn + x]) * 0.125 - (Y[up + l] + Y[up + r] + Y[dn + l] + Y[dn + r]) * 0.0625);
+          y1 = y1 < 0 ? 0 : y1 > 255 ? 255 : y1;
+        }
+        var t = lut[(y1 * 1024 / 255 + 0.5) | 0];
+        d[j] = t + (d[j] - y0) * k[2]; d[j + 1] = t + (d[j + 1] - y0) * k[2]; d[j + 2] = t + (d[j + 2] - y0) * k[2];   // the array clamps to 0-255
+      }
+    }
+    ctx.putImageData(im, 0, 0);
+  }
+  function showPicUI(){
+    [['picBright', 'bright', 'Brightness'], ['picSharp', 'sharp', 'Sharpness'], ['picSat', 'sat', 'Saturation']].forEach(function(r){
+      var v = pic[r[1]]; $(r[0]).value = v; $(r[0] + 'Out').textContent = v > 0 && r[1] !== 'sharp' ? '+' + v : v < 0 ? '−' + -v : String(v);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#picUI [data-pic]'), function(b){
+      var p = b.dataset.pic === 'default' ? PIC_DEFAULT : PIC_ORIGINAL;
+      b.setAttribute('aria-pressed', String(Object.keys(p).every(function(k){ return pic[k] === p[k]; })));
+    });
+  }
+  function setPic(p){
+    if (burning) return;
+    pic = cleanPic(Object.assign({}, pic, p));
+    try { localStorage.setItem('picture', JSON.stringify(pic)); } catch (e) {}
+    showPicUI(); redraw();
+  }
+  showPicUI();
+  $('picBright').addEventListener('input', function(){ setPic({ bright: Number(this.value) }); });
+  $('picSharp').addEventListener('input', function(){ setPic({ sharp: Number(this.value) }); });
+  $('picSat').addEventListener('input', function(){ setPic({ sat: Number(this.value) }); });
+  $('picUI').addEventListener('click', function(e){
+    var b = e.target.closest('[data-pic]'); if (b) setPic(b.dataset.pic === 'default' ? PIC_DEFAULT : PIC_ORIGINAL);
+  });
+
   var blocks = [];   // subtitle boxes on the preview right now
   function drawFrame(t){
     if (!hasVideo) blocks = drawPlaceholder();
-    else if (cropEditing){ ctx.drawImage(video, 0, 0, W, H); blocks = []; }   // the whole picture while choosing the crop
+    else if (cropEditing){ ctx.drawImage(video, 0, 0, W, H); applyPicture(video.videoWidth, video.videoHeight); blocks = []; }   // the whole picture while choosing the crop
     else { drawVideoCropped(); blocks = drawSubsAt(t); }
     if (!cropEditing){ var cb = drawCredit(); if (cb) blocks.push(cb); }
     mirror();
@@ -1325,6 +1459,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   function drawVideoCropped(){
     if (isFull(crop)) ctx.drawImage(video, 0, 0, W, H);
     else { var vw = video.videoWidth, vh = video.videoHeight; ctx.drawImage(video, crop.x * vw, crop.y * vh, crop.w * vw, crop.h * vh, 0, 0, W, H); }
+    applyPicture(video.videoWidth * crop.w, video.videoHeight * crop.h);
   }
 
   function loadCrops(){ try { return JSON.parse(localStorage.getItem('cropBySize') || '{}') || {}; } catch (e) { return {}; } }
@@ -3362,7 +3497,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     $('videoBtn2').classList.toggle('disabled', on);
     $('srtBtn').classList.toggle('disabled', on);
     $('openWorkBtn').classList.toggle('disabled', on);
-    Array.prototype.forEach.call(document.querySelectorAll('.seg button, .cue-text, .cue-use input, .block-head input, .style-ui button, .style-ui input, .moment-list input, .drag-handle'), function(b){ b.disabled = on; });
+    Array.prototype.forEach.call(document.querySelectorAll('.seg button, .cue-text, .cue-use input, .block-head input, .style-ui button, .style-ui input, .moment-list input, .drag-handle, #picUI input'), function(b){ b.disabled = on; });
     $('burnBtn').hidden = on;
     $('burnHint').hidden = on;
     $('progress').hidden = !on;
@@ -3588,7 +3723,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     if (!variants.length) throw new Error('this browser can’t make H.264 video at this size');
 
     return { src: src, vt: vt, at: at, info: info, variants: variants, samples: samples, durOf: durOf,
-      ts: ts, rot: rot, crop: cropNow, fps: fps, span: span, lastDur: lastDur,
+      ts: ts, rot: rot, crop: cropNow, srcW: dw, srcH: dh, fps: fps, span: span, lastDur: lastDur,
       vStart: vt.offsetSec + minPts / ts };   // where the first frame sits on the original's timeline (seconds)
   }
 
@@ -3602,6 +3737,8 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     else if (rot === 270){ ctx.translate(x, y + h); ctx.rotate(-Math.PI / 2); ctx.drawImage(frame, 0, 0, h, w); }
     else ctx.drawImage(frame, x, y, w, h);
     ctx.restore();
+    var turned = rot % 180;
+    applyPicture((turned ? frame.displayHeight : frame.displayWidth) * c.w, (turned ? frame.displayWidth : frame.displayHeight) * c.h);
   }
 
   // Names which step failed, so an error report says more than "EncodingError".
@@ -3697,9 +3834,10 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
       var vs = sh(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; out vec2 u; void main(){ u = vec2((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5); gl_Position = vec4(p, 0.0, 1.0); }');
       // u: place on the output (0,0 top left). Crop, then turn back to the stored frame's coordinates.
       var fs = sh(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float; in vec2 u; uniform sampler2D v; uniform sampler2D o; uniform vec4 cr; uniform int rot; out vec4 col;\n' +
-        'void main(){ vec2 q = cr.xy + cr.zw * u; vec2 f = q;\n' +
+        'vec3 px(vec2 w){ vec2 q = cr.xy + cr.zw * clamp(w, 0.0, 1.0); vec2 f = q;\n' +
         ' if (rot == 90) f = vec2(q.y, 1.0 - q.x); else if (rot == 180) f = vec2(1.0 - q.x, 1.0 - q.y); else if (rot == 270) f = vec2(1.0 - q.y, q.x);\n' +
-        ' vec4 a = texture(v, f); vec4 b = texture(o, u); col = vec4(b.rgb + a.rgb * (1.0 - b.a), 1.0); }');
+        ' return texture(v, f).rgb; }\n' + PIC_GLSL +
+        'void main(){ vec4 b = texture(o, u); col = vec4(b.rgb + look(u) * (1.0 - b.a), 1.0); }');
       var pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
       if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error('link');
       gl.useProgram(pr);
@@ -3713,6 +3851,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
       var cr = plan.crop || FULL;
       gl.uniform4f(gl.getUniformLocation(pr, 'cr'), cr.x, cr.y, cr.w, cr.h);
       gl.uniform1i(gl.getUniformLocation(pr, 'rot'), plan.rot || 0);
+      setPicUniforms(gl, pr, plan.srcW * cr.w, plan.srcH * cr.h);   // the sliders are locked during a burn
       gl.viewport(0, 0, w, h);
     } catch (e) { try { gl.getExtension('WEBGL_lose_context').loseContext(); } catch (x) {} return null; }
     var ov = document.createElement('canvas'); ov.width = w; ov.height = h;
@@ -3791,7 +3930,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     var glw = side ? null : makeGlDraw(W, H, plan, withSubs), glUse = 'off', glN = 0, glT = [], glNote = '', glChecked = false, glFrames = 0, glCopyT = 0;
     if (glw){
       var glPref = null; try { glPref = localStorage.getItem('glBurn'); } catch (e) {}
-      glUse = glTest.force === 'on' ? 'on' : glTest.force === 'trial' || N >= 300 ? 'trial' : glPref === 'faster' ? 'on' : 'off';
+      glUse = glTest.force === 'on' ? 'on' : glTest.force === 'trial' || N >= 300 ? 'trial' : glPref === 'faster' || picOn() ? 'on' : 'off';   // with picture changes the 2D way needs the graphics chip too
     } else glNote = side ? 'sideways output' : 'no graphics chip drawing here';
     function glState(){ glTest.last = { use: glUse, note: glNote, glFrames: glFrames, frames: glN }; }
     glState();
@@ -3804,7 +3943,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
       var tg = glT[1] - glT[0], t2 = glT[3] - glT[2];
       glUse = tg <= t2 ? 'on' : 'off';
       glNote = '60 frames: graphics chip ' + Math.round(tg) + ' ms, 2D ' + Math.round(t2) + ' ms';
-      try { localStorage.setItem('glBurn', glUse === 'on' ? 'faster' : 'slower'); } catch (e) {}
+      if (!picOn()) try { localStorage.setItem('glBurn', glUse === 'on' ? 'faster' : 'slower'); } catch (e) {}
       if (glUse === 'off'){ glw.done(); glw = null; }
       return glUse === 'on';
     }
@@ -5310,7 +5449,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     var c = null;
     if (hasVideo && !isFull(crop) && video.videoWidth) c = { x: crop.x, y: crop.y, w: crop.w, h: crop.h, a: cropAspect, vw: video.videoWidth, vh: video.videoHeight };
     return { app: 'subtitle-burner', kind: 'work', v: 1, savedAt: Date.now(), session: s, style: style,
-             credit: JSON.parse(JSON.stringify(credit)), crop: c, clipMode: clipMode, buffer: cutOpts.buffer };
+             credit: JSON.parse(JSON.stringify(credit)), picture: cleanPic(pic), crop: c, clipMode: clipMode, buffer: cutOpts.buffer };
   }
   $('saveWork').addEventListener('click', async function(){
     var st = $('workStatus');
@@ -5342,6 +5481,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
       sessionOffer = null; $('restoreNote').hidden = true;
     }
     if (d.style && typeof d.style === 'object') setStyle(d.style);
+    if (d.picture && typeof d.picture === 'object') setPic(cleanPic(d.picture));
     if (d.credit && typeof d.credit === 'object'){
       credit.on = !!d.credit.on; credit.text = String(d.credit.text || '').slice(0, 120); credit.nosubs = d.credit.nosubs !== false;
       if (d.credit.adj) ['dx', 'dy', 's', 'w', 'r'].forEach(function(k){ if (typeof d.credit.adj[k] === 'number' && isFinite(d.credit.adj[k])) credit.adj[k] = d.credit.adj[k]; });
@@ -5535,7 +5675,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   if (window.__sb) Object.assign(window.__sb, { envNoteFor: envNoteFor, pageEnv: pageEnv, showEnvNote: showEnvNote, canShare: function(){ return canShareFiles; } });
   if (window.__sb) Object.assign(window.__sb, { orderedParts: orderedParts, moveClip: moveClip, partsFromTicks: partsFromTicks, momentsOf: momentsOf, tweetTextOf: tweetTextOf,
     findSpeech: findSpeech, findSpeechDb: findSpeechDb, decodeAudio16k: decodeAudio16k, speechDbLong: speechDbLong,
-    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts, sharpSize: sharpSize, MP4: MP4, glTest: glTest, jumpStep: jumpStep, jumpTo: jumpTo, currentLine: currentLine, updateJump: updateJump });
+    file: function(){ return videoFile; }, setForceLong: function(v){ forceLongSound = !!v; }, saveSession: saveSession, sessionState: sessionState, startTour: startTour, helpStops: helpStops, tourState: function(){ return tour && { k: tour.k, n: tour.stops.length, el: tour.stops[tour.k] }; }, tourDemoOn: function(){ return !!tourDemo; }, blocksNow: function(){ return blocks; }, credit: function(){ return credit; }, videoCopy: function(){ return videoCopy; }, setVideoFile: function(f){ videoFile = f; }, workData: workData, includedParts: includedParts, sharpSize: sharpSize, MP4: MP4, glTest: glTest, picTest: picTest, pic: function(){ return pic; }, planFrames: planFrames, jumpStep: jumpStep, jumpTo: jumpTo, currentLine: currentLine, updateJump: updateJump });
 })();
 </script>
 </body>
