@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Subtitle burner</title>
-<meta name="app-version" content="3.10">
+<meta name="app-version" content="3.11">
 <!-- ===== Your wording for the Gemini request (the "Copy Gemini request" button). Change the text between the quotes; every copy of this file you share uses it. ===== -->
 <script>var GEMINI_WORDING = "Transcribe, translate, and explain if there's something confusing.";</script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -105,6 +105,8 @@ h1{font-size:30px;line-height:1.15;margin:4px 0 6px;font-weight:700;letter-spaci
 /* Square Crop button in the preview's top-left corner */
 .stage{position:relative}
 .crop-btn{position:absolute;top:12px;left:8px;z-index:4;display:grid;place-items:center;align-content:center;gap:2px;width:46px;height:46px;padding:0;border-radius:12px;border:2px solid #44527A;background:rgba(24,35,61,.92);color:#F2F5FC;font:inherit;font-weight:700;font-size:11px;line-height:1;cursor:pointer}
+.pic-btn{top:66px}
+.pic-btn[aria-expanded="true"]{background:#93A6FF;border-color:#93A6FF;color:#0C1220}
 .crop-btn svg{width:20px;height:20px}
 .crop-btn:disabled{opacity:.4;cursor:default}
 .crop-btn:focus-visible{outline:3px solid #93A6FF;outline-offset:3px}
@@ -325,8 +327,8 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 .slider{display:flex;align-items:center;gap:10px;margin:6px 0 4px;color:var(--muted);font-size:16px}
 .slider input{flex:1;min-width:0;accent-color:var(--accent)}
 .toggles{display:flex;flex-wrap:wrap;gap:4px 22px;margin-top:8px}
-.pic-row{display:grid;grid-template-columns:7.2em 1fr 2.8em;align-items:center;gap:10px;min-height:44px;font-size:17px}
-.pic-row input{width:100%;min-width:0;height:36px;margin:0;accent-color:var(--accent)}
+.pic-row{display:grid;grid-template-columns:7.2em 1fr 2.8em;align-items:center;gap:10px;min-height:44px;font-size:17px;color:#DDE4F2}
+.pic-row input{width:100%;min-width:0;height:36px;margin:0;accent-color:#93A6FF}
 .pic-row output{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
 .pic-row input:disabled{opacity:.45}
 .style-ui button:disabled,.style-ui input:disabled{opacity:.45;cursor:not-allowed}
@@ -367,6 +369,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 
   <section data-help="This is your preview. After you pick a video, tap a subtitle here to move it, drag its corner to resize it, or turn it with two fingers." class="stage" aria-label="Preview">
     <button data-help="Crop cuts off phone bars, the clock or anything else at the edges. It’s remembered for videos of the same size." class="crop-btn" id="cropBtn" type="button" disabled aria-label="Crop the video"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg><span>Crop</span></button>
+    <button data-help="Brightness, sharpness and saturation of the video. Default sharpens it a little and adds a touch of colour; Original leaves it as it was filmed. Subtitles aren’t changed." class="crop-btn pic-btn" id="picBtn" type="button" aria-expanded="false" aria-controls="picUI" aria-label="Adjust the picture"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><circle cx="15" cy="7" r="2.6"/><circle cx="9" cy="17" r="2.6"/></svg><span>Adjust</span></button>
     <div class="screen" id="screen">
       <canvas id="canvas" width="1080" height="1920" aria-label="Video preview with subtitles"></canvas>
       <div class="guide gv" id="guideV" hidden></div>
@@ -406,6 +409,16 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
         <button type="button" id="cropReset">Whole picture</button>
         <button type="button" id="cropDone" class="done">Done</button>
       </div>
+    </div>
+    <div class="subedit" id="picUI" role="group" aria-label="Picture" hidden>
+      <div class="modes">
+        <button type="button" data-pic="default">Default</button>
+        <button type="button" data-pic="original">Original</button>
+      </div>
+      <label class="pic-row"><span>Brightness</span><input type="range" id="picBright" min="-100" max="100" step="1"><output id="picBrightOut" for="picBright"></output></label>
+      <label class="pic-row"><span>Sharpness</span><input type="range" id="picSharp" min="0" max="100" step="1"><output id="picSharpOut" for="picSharp"></output></label>
+      <label class="pic-row"><span>Saturation</span><input type="range" id="picSat" min="-100" max="100" step="1"><output id="picSatOut" for="picSat"></output></label>
+      <button type="button" id="picDone" class="done" style="width:100%">Done</button>
     </div>
     <div class="subedit" id="subEdit" hidden>
       <div class="modes" role="group" aria-label="What to adjust">
@@ -532,17 +545,6 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     <div id="lookAdj" hidden>
       <p class="status" id="lookAdjText" style="margin:0"></p>
       <button class="linkish" id="lookAdjReset" type="button">Undo all preview adjustments</button>
-    </div>
-
-    <div id="picUI" data-help="How the video itself looks. Default sharpens it a little and adds a touch of colour; Original leaves it as it was filmed. Subtitles aren’t changed.">
-      <h3 class="sub-h" id="picLabel">Picture</h3>
-      <div class="seg two" role="group" aria-labelledby="picLabel">
-        <button type="button" data-pic="default">Default</button>
-        <button type="button" data-pic="original">Original</button>
-      </div>
-      <label class="pic-row"><span>Brightness</span><input type="range" id="picBright" min="-100" max="100" step="1"><output id="picBrightOut" for="picBright"></output></label>
-      <label class="pic-row"><span>Sharpness</span><input type="range" id="picSharp" min="0" max="100" step="1"><output id="picSharpOut" for="picSharp"></output></label>
-      <label class="pic-row"><span>Saturation</span><input type="range" id="picSat" min="-100" max="100" step="1"><output id="picSatOut" for="picSat"></output></label>
     </div>
 
     <div class="credit-row" data-help="Add a credit or source, like cr: @account or © name. It shows the whole time, smaller than the subtitles; drag it on the preview to move or resize it. It’s remembered for next time.">
@@ -707,7 +709,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
 </div>
 <video id="src" playsinline preload="auto"></video>
 
-<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.10</p>
+<p class="status" id="appVersion" style="text-align:center;font-size:14px;margin:0 0 18px">Subtitle burner 3.11</p>
 <div class="jump" id="jumpBar" role="region" aria-label="Jump between kept lines" hidden>
   <div class="jump-in">
     <button class="btn" id="jumpPrev" type="button" data-help="Goes straight to the kept line before this one, ready to edit.">&#9650; Previous</button>
@@ -1090,6 +1092,13 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   $('picBright').addEventListener('input', function(){ setPic({ bright: Number(this.value) }); });
   $('picSharp').addEventListener('input', function(){ setPic({ sharp: Number(this.value) }); });
   $('picSat').addEventListener('input', function(){ setPic({ sat: Number(this.value) }); });
+  // The panel under the preview, opened by the Adjust button below Crop.
+  function showPic(on){
+    if (on) stopEditing();
+    $('picUI').hidden = !on; $('picBtn').setAttribute('aria-expanded', String(on)); $('stageTip').hidden = on || !$('subEdit').hidden;
+  }
+  $('picBtn').addEventListener('click', function(){ if (!burning) showPic($('picUI').hidden); });
+  $('picDone').addEventListener('click', function(){ showPic(false); });
   $('picUI').addEventListener('click', function(e){
     var b = e.target.closest('[data-pic]'); if (b) setPic(b.dataset.pic === 'default' ? PIC_DEFAULT : PIC_ORIGINAL);
   });
@@ -1253,13 +1262,14 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     var ci = b.cues.length ? b.cues[0] : -1;
     sel = b.credit ? { cue: -1, mode: 'credit', credit: true } : { cue: ci, mode: ci < 0 ? 'all' : (cues[ci].adj ? 'one' : (sel ? sel.mode : 'all')) };
     screenEl.classList.add('editing');
+    if (!$('picUI').hidden) showPic(false);
     $('subEdit').hidden = false; $('stageTip').hidden = true;
     updateSel();
   }
   function stopEditing(){
     sel = null; gesture = null; pointers.clear();
     screenEl.classList.remove('editing');
-    $('subEdit').hidden = true; $('stageTip').hidden = false;
+    $('subEdit').hidden = true; $('stageTip').hidden = !$('picUI').hidden;
     $('selBox').hidden = true; $('readout').hidden = true;
     showGuides(null, null);
   }
@@ -1499,9 +1509,9 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
   }
   function startCrop(){
     if (!hasVideo || burning || cropEditing) return;
-    video.pause(); stopEditing(); stopCutPlay();
+    video.pause(); stopEditing(); stopCutPlay(); showPic(false);
     cropEditing = true; editCrop = { x: crop.x, y: crop.y, w: crop.w, h: crop.h };
-    $('cropLayer').hidden = false; $('cropEdit').hidden = false; $('stageTip').hidden = true; $('cropRow').hidden = true; $('cropBtn').hidden = true;
+    $('cropLayer').hidden = false; $('cropEdit').hidden = false; $('stageTip').hidden = true; $('cropRow').hidden = true; $('cropBtn').hidden = $('picBtn').hidden = true;
     previewSize(); redraw(); layoutCrop();
   }
   function finishCrop(){
@@ -1509,7 +1519,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     cropEditing = false; cropDrag = null;
     crop = isFull(editCrop) ? FULL : editCrop;
     saveCropFor(video.videoWidth, video.videoHeight, crop);
-    $('cropLayer').hidden = true; $('cropEdit').hidden = true; $('stageTip').hidden = false; $('cropRow').hidden = false; $('cropBtn').hidden = false;
+    $('cropLayer').hidden = true; $('cropEdit').hidden = true; $('stageTip').hidden = false; $('cropRow').hidden = false; $('cropBtn').hidden = $('picBtn').hidden = false;
     previewSize(); redraw(); cropStatus();
   }
 
@@ -3497,7 +3507,7 @@ textarea.paste-ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accen
     $('videoBtn2').classList.toggle('disabled', on);
     $('srtBtn').classList.toggle('disabled', on);
     $('openWorkBtn').classList.toggle('disabled', on);
-    Array.prototype.forEach.call(document.querySelectorAll('.seg button, .cue-text, .cue-use input, .block-head input, .style-ui button, .style-ui input, .moment-list input, .drag-handle, #picUI input'), function(b){ b.disabled = on; });
+    Array.prototype.forEach.call(document.querySelectorAll('.seg button, .cue-text, .cue-use input, .block-head input, .style-ui button, .style-ui input, .moment-list input, .drag-handle, #picUI input, #picUI [data-pic], #picBtn'), function(b){ b.disabled = on; });
     $('burnBtn').hidden = on;
     $('burnHint').hidden = on;
     $('progress').hidden = !on;
